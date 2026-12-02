@@ -3,12 +3,44 @@ import pandas as pd
 import numpy as np
 from scipy.optimize import minimize
 
-st.set_page_config(page_title="Predittore TAG", layout="wide")
-st.title("Predittore TAG")
+st.set_page_config(page_title="TAG Analyzer - HPLC & Predizione", layout="wide")
+st.title("TAG Analyzer: Predizione & Ordine di Eluizione")
+
+# Dizionario interno CN:DB
+FA_DB = {
+    'Bu': '4:0', 'Co': '6:0', 'Cy': '8:0', 'C': '10:0', 'La': '12:0',
+    'M': '14:0', 'P': '16:0', 'Po': '16:1', 'S': '18:0', 'O': '18:1',
+    'L': '18:2', 'Ln': '18:3', 'A': '20:0', 'G': '20:1', 'B': '22:0',
+    'E': '22:1', 'Lg': '24:0'
+}
 
 # ==============================================================================
-# MOTORE MATEMATICO
+# MOTORE MATEMATICO (1,3-random-2-random) & ELUIZIONE (ECN)
 # ==============================================================================
+def parse_cndb(fa_name, custom_code):
+    code = str(custom_code).strip() if pd.notna(custom_code) else ""
+    if not code and fa_name in FA_DB:
+        code = FA_DB[fa_name]
+    if ":" in code:
+        try:
+            cn, db = map(int, code.split(":"))
+            return cn, db, code
+        except ValueError:
+            return None, None, code
+    return None, None, ""
+
+def compute_elution_metrics(combo, fa_info):
+    infos = [fa_info.get(fa) for fa in combo]
+    if any(info is None or info["CN"] is None for info in infos):
+        return np.nan, np.nan, np.nan, np.nan
+    cns = [info["CN"] for info in infos]
+    dbs = [info["DB"] for info in infos]
+    cn_tot = sum(cns)
+    db_tot = sum(dbs)
+    ecn = cn_tot - (2 * db_tot)
+    var_cn = float(np.var(cns))
+    return ecn, cn_tot, db_tot, var_cn
+
 def build_pools(x, T, active_fas, coupled_map, frozen_fas):
     p2 = {fa: T[fa] for fa in frozen_fas}
     for fa, val in zip(active_fas, x):
@@ -72,26 +104,51 @@ def solve_model(T, known_tags, active_fas, coupled_map, frozen_fas, loss_type="C
     p2_opt, p13_opt = build_pools(best_res.x, T, active_fas, coupled_map, frozen_fas)
     return p2_opt, p13_opt, best_res, converged
 
-def generate_all_tags(T, p2, p13):
+def generate_all_tags(T, p2, p13, fa_info):
     fas = list(T.keys())
     rows = []
     for b in fas:
         for i, a in enumerate(fas):
             for j in range(i, len(fas)):
                 c = fas[j]
+                pred = predict_tag((a, b, c), p2, p13)
+                ecn, cn_tot, db_tot, var_cn = compute_elution_metrics((a, b, c), fa_info)
+                comp_key = "".join(sorted([a, b, c]))
                 rows.append({
-                    "TAG": f"{a}-{b}-{c}",
-                    "Predetto (%)": predict_tag((a, b, c), p2, p13)
+                    "TAG (Regioisomero)": f"{a}-{b}-{c}",
+                    "Picco (Composizione)": comp_key,
+                    "Predetto (%)": pred,
+                    "ECN": ecn,
+                    "CN Totale": cn_tot,
+                    "Doppi Legami": db_tot,
+                    "Asimmetria (Var)": var_cn
                 })
-    return pd.DataFrame(rows).sort_values("Predetto (%)", ascending=False).reset_index(drop=True)
+    return pd.DataFrame(rows)
+
+def sort_tags_df(df, sort_mode):
+    if sort_mode == "Ordine di eluizione (ECN)":
+        return df.sort_values(
+            by=["ECN", "Doppi Legami", "Asimmetria (Var)", "Predetto (%)"],
+            ascending=[True, False, False, False],
+            na_position="last"
+        ).reset_index(drop=True)
+    return df.sort_values("Predetto (%)", ascending=False).reset_index(drop=True)
 
 # ==============================================================================
 # SIDEBAR
 # ==============================================================================
 with st.sidebar:
+    st.header("Impostazioni")
     loss_type = st.selectbox("Loss", ["Chi2", "SSE"], index=0)
     n_starts = st.slider("Multi-start", 5, 50, 20, 5)
     min_display = st.number_input("Soglia output TAG (%)", 0.0, 5.0, 0.1, 0.1)
+    sort_mode = st.radio(
+        "Ordinamento tabelle",
+        ["Ordine di eluizione (ECN)", "Abbondanza (%)"],
+        index=0
+    )
+    with st.expander("Sigle FA riconosciute in automatico"):
+        st.write(", ".join([f"**{k}** ({v})" for k, v in FA_DB.items()]))
 
 # ==============================================================================
 # INPUT
@@ -99,12 +156,25 @@ with st.sidebar:
 col1, col2 = st.columns(2)
 
 with col1:
-    st.subheader("Acidi grassi")
+    st.subheader("1. Acidi grassi")
     default_fa = pd.DataFrame({
         "Acido grasso": ["P", "O", "S", "L", "ALTRO"],
-        "Valore": [6.5, 40.6, 43.8, 3.3, 1.4]
+        "CN:DB":        ["16:0", "18:1", "18:0", "18:2", ""],
+        "Valore":       [6.5, 40.6, 43.8, 3.3, 1.4]
     })
-    fa_df = st.data_editor(default_fa, num_rows="dynamic", use_container_width=True, key="fa_editor")
+    fa_df = st.data_editor(
+        default_fa,
+        num_rows="dynamic",
+        use_container_width=True,
+        column_config={
+            "Acido grasso": st.column_config.TextColumn(required=True),
+            "CN:DB": st.column_config.TextColumn(
+                help="Lascia vuoto per sigle standard (es. P, O, S, L). Formato CN:DB per sigle custom."
+            ),
+            "Valore": st.column_config.NumberColumn(min_value=0.0, format="%.2f", required=True),
+        },
+        key="fa_editor"
+    )
 
 fa_df = fa_df.dropna(subset=["Acido grasso", "Valore"])
 fa_df["Acido grasso"] = fa_df["Acido grasso"].astype(str).str.strip()
@@ -117,8 +187,14 @@ fa_list = fa_df["Acido grasso"].tolist()
 tot_fa = fa_df["Valore"].sum()
 T = {row["Acido grasso"]: row["Valore"] / tot_fa for _, row in fa_df.iterrows()}
 
+fa_info = {}
+for _, row in fa_df.iterrows():
+    fa = row["Acido grasso"]
+    cn, db, resolved_code = parse_cndb(fa, row["CN:DB"])
+    fa_info[fa] = {"CN": cn, "DB": db, "Code": resolved_code}
+
 with col2:
-    st.subheader("TAG noti")
+    st.subheader("2. TAG noti (da HPLC)")
     default_tags = pd.DataFrame({
         "sn-1/3": ["P", "S", "P"],
         "sn-2":   ["O", "O", "O"],
@@ -178,7 +254,7 @@ if unobserved_fas:
 # CALCOLO E OUTPUT
 # ==============================================================================
 st.divider()
-if st.button("Calcola", type="primary"):
+if st.button("🚀 Calcola Predizione ed Eluizione", type="primary"):
     if len(active_fas) < 2:
         st.error("Servono almeno 2 acidi grassi distinti nei TAG noti.")
         st.stop()
@@ -192,6 +268,7 @@ if st.button("Calcola", type="primary"):
         st.error("Nessuna convergenza.")
         st.stop()
 
+    # Fit sui TAG noti
     fit_rows = []
     for tag, exp in known_tags.items():
         pred = predict_tag(tag, p2_opt, p13_opt)
@@ -215,37 +292,102 @@ if st.button("Calcola", type="primary"):
     if R_index is not None:
         cols_m[3].metric("R (POS / 2√POP·SOS)", f"{R_index:.2f}")
 
-    # Warning solo se lo scarto sul fit esplode o se R è basso con entrambi i picchi >= 5%
     is_blend_R = (R_index is not None) and (R_index < 0.65) and (min(p_pop, p_sos) >= 5.0)
     if max_abs_err > 5.0 or is_blend_R:
         st.warning(f"Scarto elevato sul fit (max {max_abs_err:.2f}%): possibile blend fisico o deviazione dal modello 1,3-random-2-random.")
 
-    st.subheader("Profilo posizionale")
-    prof_rows = []
-    for fa in fa_list:
-        alpha = (p2_opt[fa] / (3.0 * T[fa])) * 100.0
-        stato = "Ottimizzato" if fa in active_fas else (f"Come {coupled_map[fa]}" if fa in coupled_map else "Fisso")
-        prof_rows.append({
-            "Acido grasso": fa,
-            "Totale (%)": round(T[fa] * 100, 2),
-            "p2 (%)": round(p2_opt[fa] * 100, 2),
-            "p13 (%)": round(p13_opt[fa] * 100, 2),
-            "In sn-2 (%)": round(alpha, 1),
-            "In sn-1,3 (%)": round(100.0 - alpha, 1),
-            "Stato": stato
-        })
-    st.dataframe(pd.DataFrame(prof_rows), use_container_width=True, hide_index=True)
+    # Profilo posizionale + Fit affiancati
+    c_prof, c_fit = st.columns([1.4, 1])
 
-    c_fit, c_pred = st.columns([1, 1.2])
+    with c_prof:
+        st.subheader("Profilo posizionale")
+        prof_rows = []
+        for fa in fa_list:
+            alpha = (p2_opt[fa] / (3.0 * T[fa])) * 100.0
+            stato = "Ottimizzato" if fa in active_fas else (f"Come {coupled_map[fa]}" if fa in coupled_map else "Fisso")
+            prof_rows.append({
+                "FA": fa,
+                "CN:DB": fa_info[fa]["Code"] or "-",
+                "Totale (%)": round(T[fa] * 100, 2),
+                "In sn-2 (%)": round(alpha, 1),
+                "In sn-1,3 (%)": round(100.0 - alpha, 1),
+                "Stato": stato
+            })
+        st.dataframe(pd.DataFrame(prof_rows), use_container_width=True, hide_index=True)
 
     with c_fit:
         st.subheader("Fit sui TAG noti")
         st.dataframe(pd.DataFrame(fit_rows), use_container_width=True, hide_index=True)
 
-    with c_pred:
-        st.subheader(f"TAG predetti (≥ {min_display}%)")
-        df_all = generate_all_tags(T, p2_opt, p13_opt)
-        df_show = df_all[df_all["Predetto (%)"] >= min_display].copy()
+    # Generazione TAG completi + Eluizione
+    df_all = generate_all_tags(T, p2_opt, p13_opt, fa_info)
+
+    # Raggruppamento per picchi HPLC (stessa composizione FA -> co-eluenti)
+    df_peaks = (
+        df_all.groupby("Picco (Composizione)", as_index=False)
+        .agg({
+            "Predetto (%)": "sum",
+            "ECN": "first",
+            "CN Totale": "first",
+            "Doppi Legami": "first",
+            "Asimmetria (Var)": "first",
+            "TAG (Regioisomero)": lambda s: ", ".join(
+                f"{tag} ({pct:.1f}%)"
+                for tag, pct in sorted(
+                    zip(s, df_all.loc[s.index, "Predetto (%)"]),
+                    key=lambda x: x[1],
+                    reverse=True
+                )
+                if pct >= 0.05
+            )
+        })
+        .rename(columns={"TAG (Regioisomero)": "Regioisomeri principali"})
+    )
+
+    st.subheader(f"TAG predetti e Ordine di Eluizione (soglia ≥ {min_display}%)")
+    tab_peaks, tab_iso = st.tabs(["📈 Picchi HPLC (Co-eluenti)", "🧬 Dettaglio Regioisomeri (sn-1/3, sn-2, sn-3/1)"])
+
+    with tab_peaks:
+        df_peaks_show = sort_tags_df(df_peaks[df_peaks["Predetto (%)"] >= min_display].copy(), sort_mode)
+        df_peaks_show.index += 1
+        st.dataframe(
+            df_peaks_show.style.background_gradient(subset=["ECN"], cmap="viridis_r")
+            .format({
+                "Predetto (%)": "{:.2f}",
+                "ECN": "{:.0f}",
+                "CN Totale": "{:.0f}",
+                "Doppi Legami": "{:.0f}",
+                "Asimmetria (Var)": "{:.2f}"
+            }, na_rep="-"),
+            use_container_width=True
+        )
+        st.download_button(
+            "Scarica Picchi HPLC (CSV)",
+            sort_tags_df(df_peaks, sort_mode).to_csv(index=False).encode("utf-8"),
+            "tag_picchi_hplc.csv",
+            "text/csv"
+        )
+
+    with tab_iso:
+        df_iso_show = sort_tags_df(df_all[df_all["Predetto (%)"] >= min_display].copy(), sort_mode)
+        df_iso_show.index += 1
+        st.dataframe(
+            df_iso_show.drop(columns=["Picco (Composizione)"]).style.background_gradient(subset=["ECN"], cmap="viridis_r")
+            .format({
+                "Predetto (%)": "{:.2f}",
+                "ECN": "{:.0f}",
+                "CN Totale": "{:.0f}",
+                "Doppi Legami": "{:.0f}",
+                "Asimmetria (Var)": "{:.2f}"
+            }, na_rep="-"),
+            use_container_width=True
+        )
+        st.download_button(
+            "Scarica Regioisomeri (CSV)",
+            sort_tags_df(df_all, sort_mode).to_csv(index=False).encode("utf-8"),
+            "tag_regioisomeri.csv",
+            "text/csv"
+        )
         df_show["Predetto (%)"] = df_show["Predetto (%)"].round(2)
         st.dataframe(df_show, use_container_width=True, hide_index=True)
         st.download_button("Scarica CSV", df_all.to_csv(index=False).encode("utf-8"), "tag_predetti.csv", "text/csv")
