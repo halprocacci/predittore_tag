@@ -322,70 +322,67 @@ if st.button("🚀 Calcola Predizione ed Eluizione", type="primary"):
     # Generazione TAG completi + Eluizione
     df_all = generate_all_tags(T, p2_opt, p13_opt, fa_info)
 
-    # Raggruppamento per picchi HPLC (stessa composizione FA -> co-eluenti)
+   # Raggruppamento per picchi HPLC (stessa composizione FA -> co-eluenti)
     df_peaks = (
         df_all.groupby("Picco (Composizione)", as_index=False)
         .agg({
             "Predetto (%)": "sum",
-            "ECN": "first",
-            "CN Totale": "first",
-            "Doppi Legami": "first",
-            "Asimmetria (Var)": "first",
-            "TAG (Regioisomero)": lambda s: ", ".join(
-                f"{tag} ({pct:.1f}%)"
+            "TAG (Regioisomero)": lambda s: "  •  ".join(
+                f"{tag}: {pct:.1f}%"
                 for tag, pct in sorted(
                     zip(s, df_all.loc[s.index, "Predetto (%)"]),
                     key=lambda x: x[1],
                     reverse=True
                 )
                 if pct >= 0.05
-            )
+            ),
+            "ECN": "first",
+            "CN Totale": "first",
+            "Doppi Legami": "first",
+            "Asimmetria (Var)": "first",
         })
         .rename(columns={"TAG (Regioisomero)": "Regioisomeri principali"})
     )
 
-    st.subheader(f"TAG predetti e Ordine di Eluizione (soglia ≥ {min_display}%)")
-    tab_peaks, tab_iso = st.tabs(["📈 Picchi HPLC (Co-eluenti)", "🧬 Dettaglio Regioisomeri (sn-1/3, sn-2, sn-3/1)"])
+    # Riordino esplicito delle colonne
+    col_order = [
+        "Picco (Composizione)",
+        "Predetto (%)",
+        "Regioisomeri principali",
+        "ECN",
+        "CN Totale",
+        "Doppi Legami",
+        "Asimmetria (Var)"
+    ]
+    df_peaks = df_peaks[col_order]
 
-    with tab_peaks:
-        df_peaks_show = sort_tags_df(df_peaks[df_peaks["Predetto (%)"] >= min_display].copy(), sort_mode)
-        df_peaks_show.index += 1
-        st.dataframe(
-            df_peaks_show.style.background_gradient(subset=["ECN"], cmap="viridis_r")
-            .format({
-                "Predetto (%)": "{:.2f}",
-                "ECN": "{:.0f}",
-                "CN Totale": "{:.0f}",
-                "Doppi Legami": "{:.0f}",
-                "Asimmetria (Var)": "{:.2f}"
-            }, na_rep="-"),
-            use_container_width=True
-        )
-        st.download_button(
-            "Scarica Picchi HPLC (CSV)",
-            sort_tags_df(df_peaks, sort_mode).to_csv(index=False).encode("utf-8"),
-            "tag_picchi_hplc.csv",
-            "text/csv"
-        )
+    st.subheader(f"Picchi HPLC e Ordine di Eluizione (soglia ≥ {min_display}%)")
+    df_peaks_show = sort_tags_df(df_peaks[df_peaks["Predetto (%)"] >= min_display].copy(), sort_mode)
+    df_peaks_show.index += 1
 
-    with tab_iso:
-        df_iso_show = sort_tags_df(df_all[df_all["Predetto (%)"] >= min_display].copy(), sort_mode)
-        df_iso_show.index += 1
-        st.dataframe(
-            df_iso_show.drop(columns=["Picco (Composizione)"]).style.background_gradient(subset=["ECN"], cmap="viridis_r")
-            .format({
-                "Predetto (%)": "{:.2f}",
-                "ECN": "{:.0f}",
-                "CN Totale": "{:.0f}",
-                "Doppi Legami": "{:.0f}",
-                "Asimmetria (Var)": "{:.2f}"
-            }, na_rep="-"),
-            use_container_width=True
-        )
-        st.download_button(
-            "Scarica Regioisomeri (CSV)",
-            sort_tags_df(df_all, sort_mode).to_csv(index=False).encode("utf-8"),
-            "tag_regioisomeri.csv",
-            "text/csv"
-        )
-       
+    st.dataframe(
+        df_peaks_show.style.format({
+            "Predetto (%)": "{:.2f}",
+            "ECN": "{:.0f}",
+            "CN Totale": "{:.0f}",
+            "Doppi Legami": "{:.0f}",
+            "Asimmetria (Var)": "{:.2f}"
+        }, na_rep="-"),
+        column_config={
+            "Picco (Composizione)": st.column_config.TextColumn("Picco", width="small"),
+            "Predetto (%)": st.column_config.NumberColumn("Predetto (%)", width="small"),
+            "Regioisomeri principali": st.column_config.TextColumn("Regioisomeri", width="large"),
+            "ECN": st.column_config.NumberColumn("ECN", width="small"),
+            "CN Totale": st.column_config.NumberColumn("CN", width="small"),
+            "Doppi Legami": st.column_config.NumberColumn("DB", width="small"),
+            "Asimmetria (Var)": st.column_config.NumberColumn("Asimmetria", width="small"),
+        },
+        use_container_width=True
+    )
+
+    st.download_button(
+        "Scarica Picchi HPLC (CSV)",
+        sort_tags_df(df_peaks, sort_mode).to_csv(index=False).encode("utf-8"),
+        "tag_picchi_hplc.csv",
+        "text/csv"
+    )
