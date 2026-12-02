@@ -361,7 +361,7 @@ if st.button("🚀 Calcola Predizione ed Eluizione", type="primary"):
     df_peaks_show.index += 1
 
     st.dataframe(
-        df_peaks_show.style.df_peaks_show.style.background_gradient(subset=["ECN"], cmap="viridis_r").format({format({
+        df_peaks_show.style.background_gradient(subset=["ECN"], cmap="viridis_r").format({
             "Predetto (%)": "{:.2f}",
             "ECN": "{:.0f}",
             "CN Totale": "{:.0f}",
