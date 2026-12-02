@@ -388,6 +388,4 @@ if st.button("🚀 Calcola Predizione ed Eluizione", type="primary"):
             "tag_regioisomeri.csv",
             "text/csv"
         )
-        df_show["Predetto (%)"] = df_show["Predetto (%)"].round(2)
-        st.dataframe(df_show, use_container_width=True, hide_index=True)
-        st.download_button("Scarica CSV", df_all.to_csv(index=False).encode("utf-8"), "tag_predetti.csv", "text/csv")
+       
