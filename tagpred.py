@@ -116,20 +116,33 @@ def generate_all_tags(T, p2, p13, fa_info):
                 comp_key = "".join(sorted([a, b, c]))
                 rows.append({
                     "TAG (Regioisomero)": f"{a}-{b}-{c}",
-                    "Picco (Composizione)": comp_key,
+                    "Famiglia": comp_key,
                     "Predetto (%)": pred,
                     "ECN": ecn,
                     "CN Totale": cn_tot,
                     "Doppi Legami": db_tot,
-                    "Asimmetria (Var)": var_cn
+                    "Varianza": var_cn
                 })
-    return pd.DataFrame(rows)
+    df = pd.DataFrame(rows)
+    # Totale della famiglia (picco co-eluente) affiancato a ogni regioisomero
+    df["Tot. Famiglia (%)"] = df.groupby("Famiglia")["Predetto (%)"].transform("sum")
+    return df[[
+        "TAG (Regioisomero)",
+        "Famiglia",
+        "Predetto (%)",
+        "Tot. Famiglia (%)",
+        "ECN",
+        "CN Totale",
+        "Doppi Legami",
+        "Varianza"
+    ]]
 
 def sort_tags_df(df, sort_mode):
     if sort_mode == "Ordine di eluizione (ECN)":
+        # Ordine di eluizione sul singolo TAG, forzando i membri della stessa famiglia a stare adiacenti
         return df.sort_values(
-            by=["ECN", "Doppi Legami", "Asimmetria (Var)", "Predetto (%)"],
-            ascending=[True, False, False, False],
+            by=["ECN", "Doppi Legami", "Varianza", "Tot. Famiglia (%)", "Famiglia", "Predetto (%)"],
+            ascending=[True, False, False, False, True, False],
             na_position="last"
         ).reset_index(drop=True)
     return df.sort_values("Predetto (%)", ascending=False).reset_index(drop=True)
@@ -153,30 +166,45 @@ with st.sidebar:
 # ==============================================================================
 # INPUT
 # ==============================================================================
-col1, col2 = st.columns(2)
-
-with col1:
-    st.subheader("1. Acidi grassi")
-    default_fa = pd.DataFrame({
+if "fa_data" not in st.session_state:
+    st.session_state.fa_data = pd.DataFrame({
         "Acido grasso": ["P", "O", "S", "L", "ALTRO"],
         "CN:DB":        ["16:0", "18:1", "18:0", "18:2", ""],
         "Valore":       [6.5, 40.6, 43.8, 3.3, 1.4]
     })
-    fa_df = st.data_editor(
-        default_fa,
+
+col1, col2 = st.columns(2)
+
+with col1:
+    st.subheader("1. Acidi grassi")
+    edited_fa = st.data_editor(
+        st.session_state.fa_data,
         num_rows="dynamic",
         use_container_width=True,
         column_config={
             "Acido grasso": st.column_config.TextColumn(required=True),
             "CN:DB": st.column_config.TextColumn(
-                help="Lascia vuoto per sigle standard (es. P, O, S, L). Formato CN:DB per sigle custom."
+                help="Si compila in automatico per sigle standard (es. P, O, S, L, La, M). Formato CN:DB per sigle custom."
             ),
             "Valore": st.column_config.NumberColumn(min_value=0.0, format="%.2f", required=True),
         },
         key="fa_editor"
     )
 
-fa_df = fa_df.dropna(subset=["Acido grasso", "Valore"])
+    # Autocompilazione CN:DB se l'utente inserisce una sigla presente in FA_DB
+    updated = False
+    for idx, row in edited_fa.iterrows():
+        fa_val = str(row["Acido grasso"]).strip() if pd.notna(row["Acido grasso"]) else ""
+        cndb_val = str(row["CN:DB"]).strip() if pd.notna(row["CN:DB"]) else ""
+        if fa_val in FA_DB and not cndb_val:
+            edited_fa.at[idx, "CN:DB"] = FA_DB[fa_val]
+            updated = True
+
+    if updated:
+        st.session_state.fa_data = edited_fa
+        st.rerun()
+
+fa_df = edited_fa.dropna(subset=["Acido grasso", "Valore"]).copy()
 fa_df["Acido grasso"] = fa_df["Acido grasso"].astype(str).str.strip()
 fa_df = fa_df[(fa_df["Acido grasso"] != "") & (fa_df["Valore"] > 0)]
 
@@ -319,70 +347,38 @@ if st.button("🚀 Calcola Predizione ed Eluizione", type="primary"):
         st.subheader("Fit sui TAG noti")
         st.dataframe(pd.DataFrame(fit_rows), use_container_width=True, hide_index=True)
 
-    # Generazione TAG completi + Eluizione
+    # Generazione TAG completi per singolo regioisomero
     df_all = generate_all_tags(T, p2_opt, p13_opt, fa_info)
 
-   # Raggruppamento per picchi HPLC (stessa composizione FA -> co-eluenti)
-    df_peaks = (
-        df_all.groupby("Picco (Composizione)", as_index=False)
-        .agg({
-            "Predetto (%)": "sum",
-            "TAG (Regioisomero)": lambda s: "  •  ".join(
-                f"{tag}: {pct:.1f}%"
-                for tag, pct in sorted(
-                    zip(s, df_all.loc[s.index, "Predetto (%)"]),
-                    key=lambda x: x[1],
-                    reverse=True
-                )
-                if pct >= 0.05
-            ),
-            "ECN": "first",
-            "CN Totale": "first",
-            "Doppi Legami": "first",
-            "Asimmetria (Var)": "first",
-        })
-        .rename(columns={"TAG (Regioisomero)": "Regioisomeri principali"})
-    )
-
-    # Riordino esplicito delle colonne
-    col_order = [
-        "Picco (Composizione)",
-        "Predetto (%)",
-        "Regioisomeri principali",
-        "ECN",
-        "CN Totale",
-        "Doppi Legami",
-        "Asimmetria (Var)"
-    ]
-    df_peaks = df_peaks[col_order]
-
-    st.subheader(f"Picchi HPLC e Ordine di Eluizione (soglia ≥ {min_display}%)")
-    df_peaks_show = sort_tags_df(df_peaks[df_peaks["Predetto (%)"] >= min_display].copy(), sort_mode)
-    df_peaks_show.index += 1
+    st.subheader(f"TAG (Regioisomeri) e Ordine di Eluizione (soglia ≥ {min_display}%)")
+    df_show = sort_tags_df(df_all[df_all["Predetto (%)"] >= min_display].copy(), sort_mode)
+    df_show.index += 1
 
     st.dataframe(
-        df_peaks_show.style.background_gradient(subset=["ECN"], cmap="viridis_r").format({
+        df_show.style.background_gradient(subset=["ECN"], cmap="viridis_r").format({
             "Predetto (%)": "{:.2f}",
+            "Tot. Famiglia (%)": "{:.2f}",
             "ECN": "{:.0f}",
             "CN Totale": "{:.0f}",
             "Doppi Legami": "{:.0f}",
-            "Asimmetria (Var)": "{:.2f}"
+            "Varianza": "{:.2f}"
         }, na_rep="-"),
         column_config={
-            "Picco (Composizione)": st.column_config.TextColumn("Picco", width="small"),
+            "TAG (Regioisomero)": st.column_config.TextColumn("TAG", width="small"),
+            "Famiglia": st.column_config.TextColumn("Famiglia", width="small"),
             "Predetto (%)": st.column_config.NumberColumn("Predetto (%)", width="small"),
-            "Regioisomeri principali": st.column_config.TextColumn("Regioisomeri", width="large"),
+            "Tot. Famiglia (%)": st.column_config.NumberColumn("Tot. Famiglia (%)", width="small"),
             "ECN": st.column_config.NumberColumn("ECN", width="small"),
             "CN Totale": st.column_config.NumberColumn("CN", width="small"),
             "Doppi Legami": st.column_config.NumberColumn("DB", width="small"),
-            "Asimmetria (Var)": st.column_config.NumberColumn("Asimmetria", width="small"),
+            "Varianza": st.column_config.NumberColumn("Varianza", width="small"),
         },
         use_container_width=True
     )
 
     st.download_button(
-        "Scarica Picchi HPLC (CSV)",
-        sort_tags_df(df_peaks, sort_mode).to_csv(index=False).encode("utf-8"),
-        "tag_picchi_hplc.csv",
+        "Scarica TAG Regioisomeri (CSV)",
+        sort_tags_df(df_all, sort_mode).to_csv(index=False).encode("utf-8"),
+        "tag_regioisomeri_hplc.csv",
         "text/csv"
     )
