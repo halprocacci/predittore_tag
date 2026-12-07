@@ -13,6 +13,7 @@ FA_DB = {
     'L': '18:2', 'Ln': '18:3', 'A': '20:0', 'G': '20:1', 'B': '22:0',
     'E': '22:1', 'Lg': '24:0'
 }
+FA_DB_LOWER = {k.lower(): (k, v) for k, v in FA_DB.items()}
 
 # ==============================================================================
 # MOTORE MATEMATICO (1,3-random-2-random) & ELUIZIONE (ECN)
@@ -116,33 +117,42 @@ def generate_all_tags(T, p2, p13, fa_info):
                 comp_key = "".join(sorted([a, b, c]))
                 rows.append({
                     "TAG (Regioisomero)": f"{a}-{b}-{c}",
-                    "Famiglia": comp_key,
+                    "_comp_key": comp_key,
                     "Predetto (%)": pred,
                     "ECN": ecn,
                     "CN Totale": cn_tot,
                     "Doppi Legami": db_tot,
                     "Varianza": var_cn
                 })
-    df = pd.DataFrame(rows)
-    # Totale della famiglia (picco co-eluente) affiancato a ogni regioisomero
-    df["Tot. Famiglia (%)"] = df.groupby("Famiglia")["Predetto (%)"].transform("sum")
-    return df[[
-        "TAG (Regioisomero)",
-        "Famiglia",
-        "Predetto (%)",
-        "Tot. Famiglia (%)",
-        "ECN",
-        "CN Totale",
-        "Doppi Legami",
-        "Varianza"
-    ]]
+    return pd.DataFrame(rows)
+
+def build_peaks_df(df_all):
+    peak_rows = []
+    for _, grp in df_all.groupby("_comp_key"):
+        grp_sorted = grp.sort_values("Predetto (%)", ascending=False)
+        dominant_tag = grp_sorted.iloc[0]["TAG (Regioisomero)"]
+        total_pct = grp_sorted["Predetto (%)"].sum()
+        regio_str = "  •  ".join(
+            f"{row['TAG (Regioisomero)']}: {row['Predetto (%)']:.1f}%"
+            for _, row in grp_sorted.iterrows()
+            if row["Predetto (%)"] >= 0.05
+        )
+        peak_rows.append({
+            "Famiglia": dominant_tag,
+            "Predetto (%)": total_pct,
+            "Regioisomeri": regio_str,
+            "ECN": grp_sorted.iloc[0]["ECN"],
+            "CN Totale": grp_sorted.iloc[0]["CN Totale"],
+            "Doppi Legami": grp_sorted.iloc[0]["Doppi Legami"],
+            "Varianza": grp_sorted.iloc[0]["Varianza"],
+        })
+    return pd.DataFrame(peak_rows)
 
 def sort_tags_df(df, sort_mode):
     if sort_mode == "Ordine di eluizione (ECN)":
-        # Ordine di eluizione sul singolo TAG, forzando i membri della stessa famiglia a stare adiacenti
         return df.sort_values(
-            by=["ECN", "Doppi Legami", "Varianza", "Tot. Famiglia (%)", "Famiglia", "Predetto (%)"],
-            ascending=[True, False, False, False, True, False],
+            by=["ECN", "Doppi Legami", "Varianza", "Predetto (%)"],
+            ascending=[True, False, False, False],
             na_position="last"
         ).reset_index(drop=True)
     return df.sort_values("Predetto (%)", ascending=False).reset_index(drop=True)
@@ -172,6 +182,8 @@ if "fa_data" not in st.session_state:
         "CN:DB":        ["16:0", "18:1", "18:0", "18:2", ""],
         "Valore":       [6.5, 40.6, 43.8, 3.3, 1.4]
     })
+if "fa_editor_version" not in st.session_state:
+    st.session_state.fa_editor_version = 0
 
 col1, col2 = st.columns(2)
 
@@ -188,20 +200,27 @@ with col1:
             ),
             "Valore": st.column_config.NumberColumn(min_value=0.0, format="%.2f", required=True),
         },
-        key="fa_editor"
+        key=f"fa_editor_{st.session_state.fa_editor_version}"
     )
 
-    # Autocompilazione CN:DB se l'utente inserisce una sigla presente in FA_DB
+    # Autocompilazione CN:DB con reset pulito del data_editor
     updated = False
     for idx, row in edited_fa.iterrows():
         fa_val = str(row["Acido grasso"]).strip() if pd.notna(row["Acido grasso"]) else ""
         cndb_val = str(row["CN:DB"]).strip() if pd.notna(row["CN:DB"]) else ""
-        if fa_val in FA_DB and not cndb_val:
-            edited_fa.at[idx, "CN:DB"] = FA_DB[fa_val]
-            updated = True
+        if fa_val and not cndb_val:
+            if fa_val in FA_DB:
+                edited_fa.at[idx, "CN:DB"] = FA_DB[fa_val]
+                updated = True
+            elif fa_val.lower() in FA_DB_LOWER:
+                canonical_fa, code = FA_DB_LOWER[fa_val.lower()]
+                edited_fa.at[idx, "Acido grasso"] = canonical_fa
+                edited_fa.at[idx, "CN:DB"] = code
+                updated = True
 
     if updated:
-        st.session_state.fa_data = edited_fa
+        st.session_state.fa_data = edited_fa.reset_index(drop=True)
+        st.session_state.fa_editor_version += 1
         st.rerun()
 
 fa_df = edited_fa.dropna(subset=["Acido grasso", "Valore"]).copy()
@@ -347,27 +366,26 @@ if st.button("🚀 Calcola Predizione ed Eluizione", type="primary"):
         st.subheader("Fit sui TAG noti")
         st.dataframe(pd.DataFrame(fit_rows), use_container_width=True, hide_index=True)
 
-    # Generazione TAG completi per singolo regioisomero
+    # Generazione TAG completi + raggruppamento per famiglia (nominata col regioisomero principale)
     df_all = generate_all_tags(T, p2_opt, p13_opt, fa_info)
+    df_peaks = build_peaks_df(df_all)
 
-    st.subheader(f"TAG (Regioisomeri) e Ordine di Eluizione (soglia ≥ {min_display}%)")
-    df_show = sort_tags_df(df_all[df_all["Predetto (%)"] >= min_display].copy(), sort_mode)
-    df_show.index += 1
+    st.subheader(f"Picchi HPLC e Ordine di Eluizione (soglia ≥ {min_display}%)")
+    df_peaks_show = sort_tags_df(df_peaks[df_peaks["Predetto (%)"] >= min_display].copy(), sort_mode)
+    df_peaks_show.index += 1
 
     st.dataframe(
-        df_show.style.background_gradient(subset=["ECN"], cmap="viridis_r").format({
+        df_peaks_show.style.background_gradient(subset=["ECN"], cmap="viridis_r").format({
             "Predetto (%)": "{:.2f}",
-            "Tot. Famiglia (%)": "{:.2f}",
             "ECN": "{:.0f}",
             "CN Totale": "{:.0f}",
             "Doppi Legami": "{:.0f}",
             "Varianza": "{:.2f}"
         }, na_rep="-"),
         column_config={
-            "TAG (Regioisomero)": st.column_config.TextColumn("TAG", width="small"),
             "Famiglia": st.column_config.TextColumn("Famiglia", width="small"),
             "Predetto (%)": st.column_config.NumberColumn("Predetto (%)", width="small"),
-            "Tot. Famiglia (%)": st.column_config.NumberColumn("Tot. Famiglia (%)", width="small"),
+            "Regioisomeri": st.column_config.TextColumn("Regioisomeri", width="large"),
             "ECN": st.column_config.NumberColumn("ECN", width="small"),
             "CN Totale": st.column_config.NumberColumn("CN", width="small"),
             "Doppi Legami": st.column_config.NumberColumn("DB", width="small"),
@@ -377,8 +395,8 @@ if st.button("🚀 Calcola Predizione ed Eluizione", type="primary"):
     )
 
     st.download_button(
-        "Scarica TAG Regioisomeri (CSV)",
-        sort_tags_df(df_all, sort_mode).to_csv(index=False).encode("utf-8"),
-        "tag_regioisomeri_hplc.csv",
+        "Scarica Picchi HPLC (CSV)",
+        sort_tags_df(df_peaks, sort_mode).to_csv(index=False).encode("utf-8"),
+        "tag_picchi_hplc.csv",
         "text/csv"
     )
