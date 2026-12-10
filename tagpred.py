@@ -179,7 +179,7 @@ DEFAULT_FAS = [
     ("O", 40.6),
     ("S", 43.8),
     ("L", 3.3),
-    ("ALTRO", 1.4),
+    ("ALTRO",),
 ]
 
 if "num_fa_rows" not in st.session_state:
