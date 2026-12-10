@@ -372,9 +372,9 @@ if st.button("🚀 Calcola Predizione ed Eluizione", type="primary"):
     if R_index is not None:
         cols_m[3].metric("R (POS / 2√POP·SOS)", f"{R_index:.2f}")
 
-    is_blend_R = (R_index is not None) and (R_index < 0.65) and (min(p_pop, p_sos) >= 5.0)
-    if max_abs_err > 5.0 or is_blend_R:
-        st.warning(f"Scarto elevato sul fit (max {max_abs_err:.2f}%): possibile blend fisico o deviazione dal modello 1,3-random-2-random.")
+   #is_blend_R = (R_index is not None) and (R_index < 0.65) and (min(p_pop, p_sos) >= 5.0)
+    #if max_abs_err > 5.0 or is_blend_R:
+     #   st.warning(f"Scarto elevato sul fit (max {max_abs_err:.2f}%): possibile blend fisico o deviazione dal modello 1,3-random-2-random.")
 
     # Profilo posizionale + Fit affiancati
     c_prof, c_fit = st.columns([1.4, 1])
